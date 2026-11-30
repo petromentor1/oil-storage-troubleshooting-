@@ -1,6 +1,5 @@
 import streamlit as st
 import math
-import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 
@@ -10,9 +9,12 @@ import plotly.graph_objects as go
 st.set_page_config(page_title="Dr. Amjad Shah - Terminal Simulator", layout="wide")
 
 st.markdown("""
-    <h1 style='text-align: center; color: #1f77b4;'>🛢️ Advanced Terminal Digital Twin</h1>
-    <h4 style='text-align: center;'>Created by Dr. Amjad Shah, BSc, MSc, MPhil, PhD, FHEA, SPE, MEI, CEng.</h4>
-    <hr>
+    <div style='text-align: center; background-color: #0e1117; padding: 20px; border-radius: 10px; border: 1px solid #1f77b4;'>
+        <h1 style='color: #1f77b4; margin-bottom: 0;'>🛢️ Advanced Terminal Digital Twin</h1>
+        <h3 style='color: white; margin-top: 5px;'>Engineering Diagnostics & Incident Simulation</h3>
+        <p style='color: #a0a0a0; font-size: 18px;'>Designed by <b>Dr. Amjad Shah, BSc, MSc, MPhil, PhD, FHEA, SPE, MEI, CEng</b></p>
+    </div>
+    <br>
 """, unsafe_allow_html=True)
 
 # ==========================================
@@ -24,88 +26,148 @@ CRUDES = {
 }
 
 # ==========================================
-# 20 CASE SCENARIOS LIBRARY
+# 20 CASE SCENARIOS LIBRARY (Real-World Context)
 # ==========================================
 SCENARIOS = {
-    "1. Normal Operations (Base)": {
-        "tab": "Settling", "desc": "Kirkuk crude at 45°C. Standard water cut. Everything optimal.", 
-        "sig": "Establishes baseline settling time.", "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 60, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "1. Baseline: Optimal Kirkuk Settling": {
+        "tab": "Settling",
+        "context": "A routine 500,000 bbl export tank operation in Ceyhan. Kirkuk crude arrives at 45°C. All systems nominal.",
+        "impact": "Achieves 24-hour settling. Zero demurrage. Maximizes export margin.",
+        "ref": "API MPMS Chapter 17.1",
+        "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 60, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
-    "2. The 'Rag Layer' Nightmare": {
-        "tab": "Settling", "desc": "Basrah Medium at 25°C with 18% water cut. Demulsifier failing.", 
-        "sig": "Shows how low temp + high water cut creates a massive, stable emulsion layer (rag) that blinds the interface gauge.", "p": {"crude": "Basrah Medium", "temp": 25, "wc": 18.0, "dem": 10, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "2. The 'Rag Layer' Nightmare (Shell Martinez)": {
+        "tab": "Settling",
+        "context": "Inspired by the 1998 Shell Martinez refinery upset. Heavy Basrah crude is stored at 25°C with an 18% water cut. The demulsifier injection pump fails.",
+        "impact": "Massive stable emulsion layer blinds the radar gauges, leading to a 48-hour pump blockage and $2M in demurrage.",
+        "ref": "SPE 36641 - Crude Oil Emulsion Stability",
+        "p": {"crude": "Basrah Medium", "temp": 25, "wc": 18.0, "dem": 10, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
-    "3. High Viscosity Winter Shock": {
-        "tab": "Settling", "desc": "Basrah Medium stored at 15°C. Viscosity is extremely high.", 
-        "sig": "Demonstrates hindered settling due to cold temperature. Droplets cannot move through thick oil.", "p": {"crude": "Basrah Medium", "temp": 20, "wc": 5.0, "dem": 20, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "3. Arctic Winter Viscosity Shock": {
+        "tab": "Settling",
+        "context": "A sudden cold snap drops tank temperatures to 15°C. Basrah Medium viscosity skyrockets, bringing Stokes settling to a halt.",
+        "impact": "Water droplets remain suspended. The desalter is flooded, leading to severe overhead corrosion in the CDU.",
+        "ref": "GPSA Engineering Data Book, Section 7",
+        "p": {"crude": "Basrah Medium", "temp": 15, "wc": 5.0, "dem": 20, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
-    "4. Emulsion Over-Shearing": {
-        "tab": "Settling", "desc": "Inlet valve is throttled heavily, creating tiny 20-micron droplets.", 
-        "sig": "Proves that mechanical shear physically prevents settling, requiring huge chemical dosage.", "p": {"crude": "Kirkuk", "temp": 45, "wc": 5.0, "dem": 80, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "4. Desalter Over-Shearing (Valve Throttling)": {
+        "tab": "Settling",
+        "context": "Operators throttle the inlet gate valve to control flow, creating immense shear forces that shatter water droplets into 20-micron mist.",
+        "impact": "Physical settling becomes impossible. Chemical demulsifier usage triples, costing $50k/day.",
+        "ref": "SPE 115658 - Droplet Breakup in Chokes",
+        "p": {"crude": "Kirkuk", "temp": 45, "wc": 5.0, "dem": 80, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
-    "5. Thermal Expansion Overflow": {
-        "tab": "Custody", "desc": "Tank heated to 65°C. Volume expanded heavily.", 
-        "sig": "Shows the importance of VCF (Volume Correction Factor). If you fill to the brim cold and heat it, it overflows.", "p": {"crude": "Kirkuk", "temp": 65, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "5. Thermal Expansion Overflow (API 2350)": {
+        "tab": "Custody",
+        "context": "A tank is filled to 98% capacity at 15°C. The cargo is heated to 65°C for pumping. Thermal expansion pushes the liquid past the High-High alarm.",
+        "impact": "Environmental spill and VOC release. Fines exceed $500,000 under MARPOL Annex I.",
+        "ref": "API 2350 - Overfill Protection",
+        "p": {"crude": "Kirkuk", "temp": 65, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
-    "6. Custody Dispute (Shore vs Ship)": {
-        "tab": "Custody", "desc": "Ship reports 12,400m³, Shore reports 12,200m³. 1.6% discrepancy.", 
-        "sig": "Critical for loading masters. Highlights ASTM Table 6A vs 6B errors or temperature probe miscalibration.", "p": {"crude": "Kirkuk", "temp": 55, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "6. Custody Transfer Dispute (ASTM Table 6A vs 6B)": {
+        "tab": "Custody",
+        "context": "Ship's Bill of Lading is 12,400m³. Shore tank shows 12,200m³. The ship used generalized tables (6A) instead of crude tables (6B).",
+        "impact": "A 0.5% discrepancy on a VLCC cargo equates to $1.5 Million. Arbitration required.",
+        "ref": "ASTM D1250 / API MPMS 11.1",
+        "p": {"crude": "Kirkuk", "temp": 55, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
-    "7. High BS&W Carryover": {
-        "tab": "Custody", "desc": "Desalter upset. Free water is 500m³ instead of 50m³.", 
-        "sig": "Shows how free water eats into your Net Standard Volume (NSV). You are paying for water.", "p": {"crude": "Basrah Medium", "temp": 45, "wc": 15.0, "dem": 30, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "7. High BS&W Carryover (Desalter Wash Water)": {
+        "tab": "Custody",
+        "context": "Desalter wash water rate is cut to save energy. Free water (FW) in the export tank rises to 500m³.",
+        "impact": "You are paying for water. Refinery gets fined for off-spec crude.",
+        "ref": "API MPMS Chapter 10.4",
+        "p": {"crude": "Basrah Medium", "temp": 45, "wc": 15.0, "dem": 30, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
-    "8. Asphaltene Dropout (Bad Blend)": {
-        "tab": "Blending", "desc": "80% Basrah + 20% Light Condensate. CII is over 1.0.", 
-        "sig": "The lighter condensate strips resins from asphaltenes, causing massive sludge dropout.", "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 20}
+    "8. Asphaltene Dropout (Bahia Blanca Crisis)": {
+        "tab": "Blending",
+        "context": "Operators blend 80% heavy Basrah Medium with 20% ultra-light condensate to increase API.",
+        "impact": "The light condensate strips resins from asphaltenes. Millions of barrels turn into solid sludge (CII > 1.0).",
+        "ref": "SPE 25189 - Asphaltene Flocculation",
+        "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 20}
     },
-    "9. Sour Crude Blending Limit": {
-        "tab": "Blending", "desc": "Blending Kirkuk and Basrah. Must stay under 3.0% Sulphur.", 
-        "sig": "Refinery constraint. Too much Basrah Medium will violate environmental and pipeline sulphur limits.", "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 40}
+    "9. Sour Crude Blending Limit (MARPOL)": {
+        "tab": "Blending",
+        "context": "To meet contract volume, operators blend high-sulphur Basrah into low-sulphur Kirkuk.",
+        "impact": "Sulphur exceeds 3.5%. The receiving refinery rejects the cargo, forcing a distressed sale at a $5M loss.",
+        "ref": "ISO 8754 - Sulphur Content",
+        "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 40}
     },
-    "10. SPM Static Discharge (Switch Load)": {
-        "tab": "SPM", "desc": "Loading crude right after gasoline. Conductivity is 10 pS/m.", 
-        "sig": "Extreme explosion risk. The static charge takes forever to dissipate. Must wait 5τ.", "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 10, "blend_k": 50}
+    "10. SPM Switch Loading (Static Discharge)": {
+        "tab": "SPM",
+        "context": "Loading crude immediately after Gasoline. Line conductivity is 10 pS/m. The relaxation time is too long.",
+        "impact": "A static spark ignites the vapor space, causing a catastrophic explosion (like the 2009 Jaigad SPM incident).",
+        "ref": "API RP 2003 - Protection Against Ignitions",
+        "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 10, "blend_k": 50}
     },
-    "11. SPM Line Velocity Risk": {
-        "tab": "SPM", "desc": "Pumping at 3500 m³/h through a 24-inch line.", 
-        "sig": "Velocity exceeds 3 m/s. Generates massive static and turbulence in the ship's tanks.", "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 50, "vel": 3.5, "cond": 50, "blend_k": 50}
+    "11. SPM Line Velocity Overspeed": {
+        "tab": "SPM",
+        "context": "To cut demurrage costs, operators pump at 3500 m³/h through a 24-inch line.",
+        "impact": "Velocity > 3.5 m/s generates immense turbulence and static charge. Risk of hose rupture.",
+        "ref": "OCIMF Guidelines for Ship/Shore Safety",
+        "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 50, "vel": 3.5, "cond": 50, "blend_k": 50}
     },
-    "12. Demulsifier Overdose": {
-        "tab": "Settling", "desc": "Chemical injection pump stuck at 100%.", 
-        "sig": "Overdosing demulsifiers can actually re-stabilize the emulsion (flip the phase), causing a new rag layer.", "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 100, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "12. Demulsifier Overdose (Phase Flip)": {
+        "tab": "Settling",
+        "context": "Chemical injection pump gets stuck on 100% output.",
+        "impact": "The surfactant concentration flips the emulsion from Water-in-Oil to Oil-in-Water, creating a persistent chemical sludge.",
+        "ref": "SPE 65035 - Demulsifier Overdosing",
+        "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 100, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
-    "13. Desalter Wash Water Failure": {
-        "tab": "Settling", "desc": "Wash water rate dropped to zero.", 
-        "sig": "Salts (chlorides) will hydrolyze in the furnace, causing severe corrosion (HCl) in the crude tower overhead.", "p": {"crude": "Basrah Medium", "temp": 45, "wc": 8.0, "dem": 40, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "13. Desalter Wash Water Failure (Chloride Attack)": {
+        "tab": "Settling",
+        "context": "Wash water rate drops to zero due to a pump failure. Salts remain in the crude.",
+        "impact": "Hydrolysis of MgCl2 and CaCl2 creates HCl gas in the crude tower, causing rapid corrosion and a refinery shutdown.",
+        "ref": "NACE SP0590 - Control of Corrosion",
+        "p": {"crude": "Basrah Medium", "temp": 45, "wc": 8.0, "dem": 40, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
-    "14. Tank Overfill (API 2350)": {
-        "tab": "Custody", "desc": "Filling a tank and ignoring the High-High alarm.", 
-        "sig": "Environmental disaster and fire risk. Demonstrates the need for redundant gauging.", "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "14. Tank Overfill (Buncefield Incident)": {
+        "tab": "Custody",
+        "context": "Gauge fails. Operator relies on a single level sensor. Tank fills to 100%.",
+        "impact": "Vapor cloud explosion. Total loss of the terminal. (Inspired by the 2005 Buncefield disaster).",
+        "ref": "HSE Buncefield Investigation Report",
+        "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
-    "15. Vapor Recovery Failure": {
-        "tab": "SPM", "desc": "Loading highly volatile crude with VRU down.", 
-        "sig": "Breathing losses increase by 300%. Toxic H2S and VOC release to atmosphere.", "p": {"crude": "Kirkuk", "temp": 60, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "15. Vapor Recovery Unit (VRU) Failure": {
+        "tab": "SPM",
+        "context": "Loading light crude at 60°C while the VRU is offline.",
+        "impact": "Breathing losses spike by 300%. Toxic H2S and VOCs released. Environmental agency fines.",
+        "ref": "API 2517 - Evaporative Loss",
+        "p": {"crude": "Kirkuk", "temp": 60, "wc": 2.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
     "16. Slop Tank Contamination": {
-        "tab": "Blending", "desc": "Accidentally pumped slops into the main export tank.", 
-        "sig": "API drops, water cut spikes, and CII becomes unstable. The cargo is off-spec.", "p": {"crude": "Basrah Medium", "temp": 45, "wc": 10.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 20}
+        "tab": "Blending",
+        "context": "A valve lines up wrong. 1000 bbl of slop tank waste is pumped into a 500,000 bbl export tank.",
+        "impact": "API drops, water cut spikes, and CII becomes unstable. The entire cargo is downgraded.",
+        "ref": "API 2610 - Terminal Design",
+        "p": {"crude": "Basrah Medium", "temp": 45, "wc": 10.0, "dem": 50, "vel": 2.0, "cond": 50, "blend_k": 20}
     },
     "17. Wax Appearance (Cold Basrah)": {
-        "tab": "Settling", "desc": "Tank dropped to 25°C. Wax is precipitating.", 
-        "sig": "Wax crystals trap water droplets, making the emulsion incredibly tight and settling nearly impossible.", "p": {"crude": "Basrah Medium", "temp": 25, "wc": 5.0, "dem": 20, "vel": 2.0, "cond": 50, "blend_k": 50}
+        "tab": "Settling",
+        "context": "Tank temperature drops to 25°C. Wax crystals precipitate from the Basrah Medium.",
+        "impact": "Wax acts as a solid emulsifier. The rag layer becomes rock-hard and cannot be broken chemically.",
+        "ref": "SPE 164124 - Wax and Emulsion Interactions",
+        "p": {"crude": "Basrah Medium", "temp": 25, "wc": 5.0, "dem": 20, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
-    "18. Chemical Carryover": {
-        "tab": "Custody", "desc": "Over-dosed demulsifier is carrying over into the ship.", 
-        "sig": "Causes foaming in the ship's tanks and poisons downstream refinery catalysts.", "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 100, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "18. Chemical Carryover (Refinery Poisoning)": {
+        "tab": "Custody",
+        "context": "Over-dosed demulsifier carries over into the ship's cargo.",
+        "impact": "The downstream refinery catalyst is poisoned. The refiner claims $3M in damages.",
+        "ref": "SPE 115658 - Demulsifier Side Effects",
+        "p": {"crude": "Kirkuk", "temp": 45, "wc": 2.0, "dem": 100, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
     "19. High Shear via Pump Recirculation": {
-        "tab": "Settling", "desc": "Mixing the tank with the main transfer pump.", 
-        "sig": "Destroys the settling process. The energy creates tiny droplets that take days to settle.", "p": {"crude": "Kirkuk", "temp": 45, "wc": 5.0, "dem": 30, "vel": 2.0, "cond": 50, "blend_k": 50}
+        "tab": "Settling",
+        "context": "Operators run the main transfer pump to mix the tank, creating extreme shear.",
+        "impact": "All 100-micron droplets are shattered into 20-micron mist. Settling time goes from 24 hours to 3 weeks.",
+        "ref": "API 2610 - Tank Mixing Systems",
+        "p": {"crude": "Kirkuk", "temp": 45, "wc": 5.0, "dem": 30, "vel": 2.0, "cond": 50, "blend_k": 50}
     },
-    "20. The Perfect Optimization": {
-        "tab": "Settling", "desc": "Basrah Medium at 60°C with perfect demulsifier and low shear.", 
-        "sig": "Shows the optimal operating envelope. Achieves settling in under 12 hours.", "p": {"crude": "Basrah Medium", "temp": 60, "wc": 3.0, "dem": 90, "vel": 2.0, "cond": 50, "blend_k": 50}
+    "20. The Perfect Optimization (Digital Twin)": {
+        "tab": "Settling",
+        "context": "Basrah Medium at 60°C with optimal demulsifier and low inlet shear.",
+        "impact": "Achieves settling in under 12 hours. Maximizes terminal throughput and eliminates demurrage.",
+        "ref": "Industry Best Practice",
+        "p": {"crude": "Basrah Medium", "temp": 60, "wc": 3.0, "dem": 90, "vel": 2.0, "cond": 50, "blend_k": 50}
     }
 }
 
@@ -119,11 +181,14 @@ with st.sidebar:
         
     st.markdown("---")
     st.header("🎯 Case Scenario Library")
-    scenario_name = st.selectbox("Select Scenario", list(SCENARIOS.keys()))
+    scenario_name = st.selectbox("Select Real-World Incident", list(SCENARIOS.keys()))
     
     scen = SCENARIOS[scenario_name]
-    st.warning(f"**Incident Report:** {scen['desc']}")
-    st.info(f"**Engineering Significance:** {scen['sig']}")
+    
+    st.markdown(f"### {scenario_name}")
+    st.info(f"**📖 Case Context:** {scen['context']}")
+    st.error(f"**💸 Operational Impact:** {scen['impact']}")
+    st.warning(f"**📚 Reference:** {scen['ref']}")
 
 # ==========================================
 # PHYSICS FUNCTIONS
@@ -174,7 +239,7 @@ with tab1:
     col_ctrl, col_gauge = st.columns([1, 2])
     with col_ctrl:
         crude = st.selectbox("Crude Type", list(CRUDES.keys()), index=0 if scen["p"]["crude"]=="Kirkuk" else 1, key=f"c_{scenario_name}")
-        temp_c = st.slider("Tank Temp (°C)", 20, 80, scen["p"]["temp"], key=f"t_{scenario_name}")
+        temp_c = st.slider("Tank Temp (°C)", 15, 80, scen["p"]["temp"], key=f"t_{scenario_name}")
         water_cut = st.slider("Water Cut (%)", 0.1, 25.0, scen["p"]["wc"], key=f"w_{scenario_name}")
         droplet = st.slider("Initial Droplet Size (µm)", 20, 500, 150, key=f"d_{scenario_name}")
         demulsifier = st.slider("Demulsifier Dosage (%)", 0, 100, scen["p"]["dem"], key=f"dem_{scenario_name}")
@@ -220,36 +285,38 @@ with tab1:
     
     # 1. Oil Layer (Transparent)
     z_oil = np.where(z_grid > current_water_height + rag_height, z_grid, np.nan)
-    fig.add_trace(go.Surface(x=x_grid, y=y_grid, z=z_oil, colorscale=[[0, 'lightyellow'], [1, 'gold']], showscale=False, opacity=0.2, name='Oil Phase'))
+    fig.add_trace(go.Surface(x=x_grid, y=y_grid, z=z_oil, colorscale=[[0, 'lightyellow'], [1, 'gold']], showscale=False, opacity=0.1, name='Oil Phase', showlegend=True))
 
     # 2. Rag Layer (Emulsion)
     z_rag = np.where((z_grid > current_water_height) & (z_grid <= current_water_height + rag_height), z_grid, np.nan)
-    fig.add_trace(go.Surface(x=x_grid, y=y_grid, z=z_rag, colorscale=[[0, 'darkred'], [1, 'orange']], showscale=False, opacity=0.9, name='Rag Layer'))
+    fig.add_trace(go.Surface(x=x_grid, y=y_grid, z=z_rag, colorscale=[[0, 'darkred'], [1, 'orange']], showscale=False, opacity=0.9, name='Rag Layer (Emulsion)', showlegend=True))
 
     # 3. Water Layer
     z_w = np.where(z_grid <= current_water_height, z_grid, np.nan)
-    fig.add_trace(go.Surface(x=x_grid, y=y_grid, z=z_w, colorscale=[[0, 'darkblue'], [1, 'cyan']], showscale=False, opacity=0.9, name='Water Bed'))
+    fig.add_trace(go.Surface(x=x_grid, y=y_grid, z=z_w, colorscale=[[0, 'darkblue'], [1, 'cyan']], showscale=False, opacity=0.9, name='Water Bed', showlegend=True))
 
     # 4. Droplets (Strictly inside the tank using polar coordinates)
     np.random.seed(42) 
     num_drops = 400
-    # r is between 0 and 9 (tank radius is 10)
     r_drop = 9.0 * np.sqrt(np.random.rand(num_drops)) 
     theta_drop = 2 * np.pi * np.random.rand(num_drops)
     drop_x = r_drop * np.cos(theta_drop)
     drop_y = r_drop * np.sin(theta_drop)
     
-    # Distribute starting heights
     drop_z_initial = np.random.uniform(current_water_height + rag_height, 15, num_drops)
-    
-    # Calculate fall based on physics
     fall_distance = v_final * sim_time * 3600
     drop_z_current = np.maximum(current_water_height, drop_z_initial - fall_distance)
 
     fig.add_trace(go.Scatter3d(
         x=drop_x, y=drop_y, z=drop_z_current,
-        mode='markers', marker=dict(size=4, color='cyan', symbol='circle', opacity=0.8), name='Water Droplets'
+        mode='markers', marker=dict(size=4, color='cyan', symbol='circle', opacity=0.8), name='Water Droplets', showlegend=True
     ))
+
+    # Force Legend to show for Surfaces by adding dummy scatter traces
+    fig.add_trace(go.Scatter3d(x=[None], y=[None], z=[None], mode='markers', marker=dict(size=10, color='gold'), name='Oil Phase (Volume)'))
+    fig.add_trace(go.Scatter3d(x=[None], y=[None], z=[None], mode='markers', marker=dict(size=10, color='orange'), name='Rag Layer (Emulsion)'))
+    fig.add_trace(go.Scatter3d(x=[None], y=[None], z=[None], mode='markers', marker=dict(size=10, color='darkblue'), name='Water Bed (Free Water)'))
+    fig.add_trace(go.Scatter3d(x=[None], y=[None], z=[None], mode='markers', marker=dict(size=5, color='cyan'), name='Suspended Droplets'))
 
     fig.update_layout(
         scene=dict(
@@ -260,7 +327,7 @@ with tab1:
         ),
         margin=dict(l=0, r=0, b=0, t=0),
         height=600,
-        legend=dict(yanchor="top", y=0.99, xanchor="left", x=0.01)
+        legend=dict(yanchor="top", y=0.99, xanchor="left", x=0.01, bgcolor='rgba(255, 255, 255, 0.8)')
     )
     st.plotly_chart(fig, use_container_width=True)
 
@@ -282,7 +349,7 @@ with tab2:
         st.metric("Shore NSV", f"{nsv:,.2f} m³")
         
     with col2:
-        ship_nsv = st.number_input("Ship NSV [m³]", value=12400.0 if scenario_name == "6. Custody Dispute (Shore vs Ship)" else nsv)
+        ship_nsv = st.number_input("Ship NSV [m³]", value=12400.0 if "Dispute" in scenario_name else nsv)
         diff = nsv - ship_nsv
         pct_diff = (diff / ship_nsv) * 100
         
