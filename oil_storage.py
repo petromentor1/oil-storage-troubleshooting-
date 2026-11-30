@@ -2,21 +2,27 @@ import streamlit as st
 import math
 import pandas as pd
 import numpy as np
+import plotly.graph_objects as go
+import plotly.express as px
 
-st.set_page_config(page_title="Oil Storage & Troubleshooting", layout="wide")
+st.set_page_config(page_title="Advanced Terminal Operations", layout="wide")
 
-st.title("🛢️ Oil Terminal & Storage Management")
-st.markdown("Comprehensive toolkit covering settling optimization, tank gauging, blending, and pipeline troubleshooting.")
+st.title("🛢️ Advanced Terminal Digital Twin & Troubleshooting")
+st.markdown("Complete physics-based simulation for Storage Tank Operations, Custody Transfer, Blending & Logistics.")
 
-# --- CRUDE DATA ---
+# --- DATA ---
 CRUDES = {
-    "Kirkuk": {"api": 34.2, "visc_20": 8.684, "visc_40": 5.023, "visc_50": 4.007, "sulphur": 2.24, "asphaltenes": 2.7},
-    "Basrah Medium": {"api": 28.2, "visc_20": 25.84, "visc_40": 12.44, "visc_50": 9.239, "sulphur": 3.54, "asphaltenes": 3.4}
+    "Kirkuk": {"api": 34.2, "visc_20": 8.684, "visc_40": 5.023, "visc_50": 4.007, "sulphur": 2.24, "asphaltenes": 2.7, "saturates": 55.0, "aromatics": 30.0, "resins": 12.3},
+    "Basrah Medium": {"api": 28.2, "visc_20": 25.84, "visc_40": 12.44, "visc_50": 9.239, "sulphur": 3.54, "asphaltenes": 3.4, "saturates": 51.0, "aromatics": 36.6, "resins": 9.0}
 }
 
-def get_density(api):
+# --- PHYSICS FUNCTIONS ---
+def get_density(api, temp_c=15.0):
     sg = 141.5 / (131.5 + api)
-    return sg * 999.0
+    # Linear thermal expansion approx
+    beta = 0.00065
+    rho_15 = sg * 999.0
+    return rho_15 * (1 - beta * (temp_c - 15.0))
 
 def get_viscosity(crude_name, temp_c):
     data = CRUDES[crude_name]
@@ -29,91 +35,150 @@ def get_viscosity(crude_name, temp_c):
         fraction = (temp_c - 40) / (50 - 40)
         return data["visc_40"] - fraction * (data["visc_40"] - data["visc_50"])
 
+def calc_settling_v(crude, temp, d_um):
+    rho_o = get_density(CRUDES[crude]["api"], temp)
+    rho_w = 998.0
+    visc_cst = get_viscosity(crude, temp)
+    visc_pas = (visc_cst * 1e-6) * rho_o # Correct conversion to Pa.s
+    d_m = d_um * 1e-6
+    g = 9.81
+    v_stokes = ((rho_w - rho_o) * g * (d_m**2)) / (18 * visc_pas)
+    return v_stokes, rho_o, visc_pas
+
+# --- SIDEBAR: CASE SCENARIOS ---
+st.sidebar.header("🎯 Real-Life Case Scenarios")
+scenario = st.sidebar.selectbox("Load Scenario", [
+    "Normal Operations",
+    "Case 1: High BS&W in Basrah Medium",
+    "Case 2: Custody Transfer Dispute (Shore vs Ship)",
+    "Case 3: Asphaltene Dropout (Blending)",
+    "Case 4: Static Discharge Risk (Switch Loading)"
+])
+
 # ==========================================
 # TABS
 # ==========================================
 tab1, tab2, tab3, tab4 = st.tabs([
-    "🌡️ Day 1-2: Settling & Optimization", 
-    "📏 Day 2: Gauging & Static", 
-    "🧪 Day 3: Blending & Compatibility",
-    "🚰 Day 4-5: Pipeline & Spills"
+    "🛢️ 3D Settling & Optimization", 
+    "📏 Custody Gauging (Day 2)", 
+    "🧪 Blending & CII (Day 3)",
+    "🚢 SPM Marine Loading"
 ])
 
 # ==========================================
-# TAB 1: SETTLING & OPTIMIZATION
+# TAB 1: 3D SETTLING & OPTIMIZATION
 # ==========================================
 with tab1:
-    st.header("Water-in-Oil Settling Optimization")
-    st.markdown("Optimize settling times by adjusting temperature, demulsifier, and inlet shear.")
-    
-    col_ctrl, col_res = st.columns([1, 2])
+    col_ctrl, col_3d = st.columns([1, 2])
     
     with col_ctrl:
-        crude = st.selectbox("Select Crude", list(CRUDES.keys()))
-        temp_c = st.slider("Operating Temperature (°C)", 20, 80, 40, step=5)
-        tank_h = st.number_input("Tank Settling Height (m)", 2.0, 25.0, 12.0)
-        
-        st.subheader("Emulsion Variables")
-        water_cut = st.slider("Water Cut (%)", 0.0, 30.0, 2.0, step=0.5)
-        droplet = st.slider("Initial Droplet Size (µm)", 20, 500, 100, step=10)
+        st.subheader("Tank & Fluid Parameters")
+        crude = st.selectbox("Crude Type", list(CRUDES.keys()))
+        temp_c = st.slider("Tank Temp (°C)", 20, 80, 45)
+        water_cut = st.slider("Water Cut (%)", 0.1, 20.0, 2.0)
+        droplet = st.slider("Initial Droplet (µm)", 20, 500, 150)
         
         st.subheader("Optimization Levers")
-        demulsifier = st.slider("Demulsifier Effectiveness (%)", 0, 90, 50, help="Reduces settling time by breaking interfacial films")
-        inlet_shear = st.select_slider("Inlet Shear Level", options=["Low (Diffuser)", "Medium", "High (Free-fall)"])
+        demulsifier = st.slider("Demulsifier Effectiveness (%)", 0, 95, 50)
+        shear = st.radio("Inlet Shear", ["Low (Diffuser)", "High (Free-fall)"])
         
-        # Shear modifies droplet size
-        shear_mult = {"Low (Diffuser)": 1.5, "Medium": 1.0, "High (Free-fall)": 0.5}[inlet_shear]
-        effective_droplet = droplet * shear_mult
+        shear_mult = 1.5 if shear == "Low (Diffuser)" else 0.6
+        eff_droplet = droplet * shear_mult
+        
+        # Calculations
+        v_s, rho_o, visc = calc_settling_v(crude, temp_c, eff_droplet)
+        v_hindered = v_s * ((1 - (water_cut/100))**4.65)
+        v_final = v_hindered * (1 + (demulsifier/100)*2)
+        time_hours = (15 / v_final) / 3600
+        
+        if scenario == "Case 1: High BS&W in Basrah Medium":
+            st.error("⚠️ Scenario Active: Heavy crude with tight emulsion. Demulsifier required.")
+            time_hours *= 1.5 # Penalty
 
-    with col_res:
-        # Physics Calculation
-        rho_oil = get_density(CRUDES[crude]["api"])
-        rho_water = 998.0
-        visc_cst = get_viscosity(crude, temp_c)
-        visc_pas = (visc_cst * 1e-6) * rho_oil # Corrected unit conversion!
+        st.metric("Settling Time to 15m", f"{time_hours:.1f} hrs")
+        st.metric("Dynamic Viscosity", f"{visc*1000:.1f} cP")
         
-        d_m = effective_droplet * 1e-6
-        g = 9.81
+        # Gauges
+        fig_gauge = go.Figure(go.Indicator(
+            mode = "gauge+number", value = time_hours,
+            title = {'text': "Settling Time (Hrs)"},
+            gauge = {'axis': {'range': [0, 100]},
+                     'bar': {'color': "darkblue"},
+                     'steps': [
+                         {'range': [0, 24], 'color': "lightgreen"},
+                         {'range': [24, 48], 'color': "yellow"},
+                         {'range': [48, 100], 'color': "red"}]}
+        ))
+        fig_gauge.update_layout(height=200, margin=dict(l=10, r=10, t=30, b=10))
+        st.plotly_chart(fig_gauge, use_container_width=True)
+
+    with col_3d:
+        st.subheader("3D Tank Visualization (Settling Gradient)")
         
-        # Stokes Law
-        v_stokes = ((rho_water - rho_oil) * g * (d_m**2)) / (18 * visc_pas)
+        # Generate 3D Tank
+        z = np.linspace(0, 15, 50)
+        theta = np.linspace(0, 2*np.pi, 50)
+        theta_grid, z_grid = np.meshgrid(theta, z)
+        x_grid = 10 * np.cos(theta_grid)
+        y_grid = 10 * np.sin(theta_grid)
+
+        fig = go.Figure()
+
+        # Water Layer (0 to water_height)
+        water_height = 15 * (water_cut / 100)
+        z_water = np.where(z_grid <= water_height, z_grid, np.nan)
         
-        # Hindered settling (Richardson-Zaki)
-        phi_water = water_cut / 100.0
-        v_hindered = v_stokes * ((1 - phi_water) ** 4.65)
+        fig.add_trace(go.Surface(x=x_grid, y=y_grid, z=z_water, colorscale='Blues', showscale=False, opacity=0.9, name='Water'))
         
-        # Demulsifier effect (empirical acceleration)
-        v_final = v_hindered * (1 + (demulsifier / 100.0) * 2)
+        # Oil Layer (water_height to 15)
+        z_oil = np.where(z_grid > water_height, z_grid, np.nan)
+        fig.add_trace(go.Surface(x=x_grid, y=y_grid, z=z_oil, colorscale='YlOrBr', showscale=False, opacity=0.4, name='Oil'))
+
+        # Emulsion/Rag Layer
+        z_rag = np.where((z_grid > water_height) & (z_grid <= water_height + 1), z_grid, np.nan)
+        fig.add_trace(go.Surface(x=x_grid, y=y_grid, z=z_rag, colorscale='Reds', showscale=False, opacity=0.8, name='Rag Layer'))
+
+        # Droplets
+        np.random.seed(42)
+        num_drops = 100
+        drop_x = 8 * np.random.randn(num_drops)
+        drop_y = 8 * np.random.randn(num_drops)
+        drop_z = np.random.uniform(water_height, 15, num_drops)
         
-        time_hours = (tank_h / v_final) / 3600
-        
-        st.subheader("Results")
-        st.metric(label=f"Settling Time for {crude}", value=f"{time_hours:.1f} hours")
-        
-        if time_hours > 48:
-            st.error("🔴 Settling time is too long (> 48h). Increase temperature, add demulsifier, or fix inlet shear.")
-        elif time_hours > 24:
-            st.warning("🟡 Settling time is borderline (24-48h).")
-        else:
-            st.success("🟢 Settling time is optimal (< 24h).")
-            
-        st.info(f"**Effective Droplet Size:** {effective_droplet:.1f} µm (after shear & demulsifier)  \n**Dynamic Viscosity:** {visc_pas*1000:.2f} cP")
+        fig.add_trace(go.Scatter3d(
+            x=drop_x, y=drop_y, z=drop_z,
+            mode='markers',
+            marker=dict(size=3, color='rgba(0, 150, 255, 0.8)', symbol='circle'),
+            name='Water Droplets'
+        ))
+
+        fig.update_layout(
+            scene=dict(
+                xaxis_title='X (m)', yaxis_title='Y (m)', zaxis_title='Height (m)',
+                zaxis=dict(range=[0, 16]),
+                camera=dict(eye=dict(x=1.5, y=1.5, z=1.2))
+            ),
+            margin=dict(l=0, r=0, b=0, t=0),
+            height=600,
+            showlegend=False
+        )
+        st.plotly_chart(fig, use_container_width=True)
 
 # ==========================================
-# TAB 2: GAUGING & STATIC
+# TAB 2: CUSTODY GAUGING (Day 2)
 # ==========================================
 with tab2:
-    st.header("Tank Gauging & Static Electricity")
+    st.header("Custody Transfer Gauging & Discrepancies")
     col1, col2 = st.columns(2)
     
     with col1:
-        st.subheader("Custody Transfer Gauging")
-        tov = st.number_input("Total Observed Volume (m³)", 0.0, 100000.0, 5000.0)
-        fw = st.number_input("Free Water (m³)", 0.0, 10000.0, 100.0)
-        sed = st.number_input("Sediment (m³)", 0.0, 1000.0, 2.0)
-        tank_temp = st.number_input("Tank Temp (°C)", 15.0, 80.0, 40.0)
+        st.subheader("Tank Gauging (Shore)")
+        tov = st.number_input("TOV (m³)", 1000.0, 50000.0, 12000.0)
+        fw = st.number_input("Free Water (m³)", 0.0, 1000.0, 120.0)
+        sed = st.number_input("Sediment (m³)", 0.0, 100.0, 2.0)
+        tank_temp = st.number_input("Tank Temp (°C)", 15.0, 80.0, 45.0)
         
-        # Simplified VCF (ASTM D1250)
+        # ASTM D1250 VCF (Crude)
         alpha = 0.00065
         vcf = math.exp(-alpha * (tank_temp - 15) - 0.8 * (alpha**2) * ((tank_temp - 15)**2))
         
@@ -121,31 +186,35 @@ with tab2:
         gsv = gov * vcf
         nsv = gsv - sed
         
-        st.write(f"**VCF:** {vcf:.4f}")
-        st.write(f"**GOV (Gross Observed Vol):** {gov:,.1f} m³")
-        st.write(f"**GSV (Gross Standard Vol):** {gsv:,.1f} m³")
-        st.metric("NSV (Net Standard Volume)", f"{nsv:,.1f} m³")
+        st.write(f"**VCF:** {vcf:.5f}")
+        st.write(f"**GOV:** {gov:,.2f} m³")
+        st.write(f"**GSV:** {gsv:,.2f} m³")
+        st.metric("Shore NSV", f"{nsv:,.2f} m³")
         
     with col2:
-        st.subheader("Static Electricity Relaxation")
-        st.markdown("Time required for static charge to dissipate before tank dipping.")
-        cond = st.number_input("Product Conductivity (pS/m)", 1.0, 1000.0, 50.0)
+        st.subheader("Ship Bill of Lading (B/L)")
+        ship_nsv = st.number_input("Ship NSV (m³)", 1000.0, 50000.0, 11980.0)
         
-        eps_0 = 8.854e-12
-        eps_r = 2.2 # Crude oil relative permittivity
-        tau = (eps_r * eps_0) / (cond * 1e-12)
+        diff = nsv - ship_nsv
+        pct_diff = (diff / ship_nsv) * 100
         
-        st.metric("Relaxation Time (τ)", f"{tau:.1f} seconds")
-        st.write(f"**Safe Wait Time (5τ):** {tau*5:.1f} seconds (approx {tau*5/60:.1f} minutes)")
-        if tau > 30:
-            st.warning("Low conductivity. Long relaxation time required. Avoid splash filling!")
+        st.metric("Difference (Shore - Ship)", f"{diff:.2f} m³")
+        st.metric("Difference (%)", f"{pct_diff:.3f}%")
+        
+        if abs(pct_diff) > 0.5:
+            st.error("🚨 Discrepancy Exceeds 0.5% Tolerance! Investigate Immediately.")
+            st.write("**Checklist:** Check VCF (ASTM 6B vs 6A), Verify ROB, check line displacement, verify meter factor.")
+        else:
+            st.success("✅ Within acceptable 0.5% tolerance.")
+            
+        if scenario == "Case 2: Custody Transfer Dispute (Shore vs Ship)":
+            st.warning("⚠️ Case 2 Active: Discrepancy is high. Check if the ship used the wrong temperature (e.g., 15°C vs actual).")
 
 # ==========================================
-# TAB 3: BLENDING & COMPATIBILITY
+# TAB 3: BLENDING & COMPATIBILITY (Day 3)
 # ==========================================
 with tab3:
-    st.header("Blending & Compatibility (Day 3)")
-    st.markdown("Blend Kirkuk and Basrah Medium. Check Asphaltene stability.")
+    st.header("Blending & Asphaltene Stability")
     
     col_b1, col_b2 = st.columns(2)
     with col_b1:
@@ -153,13 +222,11 @@ with tab3:
         b_vol = 100 - k_vol
         st.write(f"Basrah Medium Volume: **{b_vol}%**")
         
-        # Blend API (Volume-weighted SG)
         sg_k = 141.5 / (131.5 + CRUDES["Kirkuk"]["api"])
         sg_b = 141.5 / (131.5 + CRUDES["Basrah Medium"]["api"])
         sg_mix = (k_vol/100)*sg_k + (b_vol/100)*sg_b
         api_mix = 141.5 / sg_mix - 131.5
         
-        # Blend Sulphur (Mass weighted)
         density_k = sg_k * 999
         density_b = sg_b * 999
         mass_k = (k_vol/100) * density_k
@@ -167,57 +234,73 @@ with tab3:
         total_mass = mass_k + mass_b
         sulphur_mix = ((mass_k * CRUDES["Kirkuk"]["sulphur"]) + (mass_b * CRUDES["Basrah Medium"]["sulphur"])) / total_mass
         
-        st.subheader("Blend Properties")
-        st.metric("Blend API", f"{api_mix:.1f}")
-        st.metric("Blend Sulphur (%wt)", f"{sulphur_mix:.2f}%")
+        st.metric("Blend API", f"{api_mix:.2f}°")
+        st.metric("Blend Sulphur", f"{sulphur_mix:.2f} wt%")
 
     with col_b2:
-        st.subheader("Compatibility (CII Index)")
-        # Simplified Colloidal Instability Index (CII)
-        # CII = (Saturates + Asphaltenes) / (Aromatics + Resins)
-        # We approximate Saturates/Aromatics based on crude type for this model.
-        st.write("CII < 0.7 = Stable | CII 0.7-0.9 = Moderate | CII > 0.9 = Unstable")
+        st.subheader("Colloidal Instability Index (CII)")
+        # Blend SARA
+        sat_mix = (k_vol/100)*CRUDES["Kirkuk"]["saturates"] + (b_vol/100)*CRUDES["Basrah Medium"]["saturates"]
+        asp_mix = (k_vol/100)*CRUDES["Kirkuk"]["asphaltenes"] + (b_vol/100)*CRUDES["Basrah Medium"]["asphaltenes"]
+        aro_mix = (k_vol/100)*CRUDES["Kirkuk"]["aromatics"] + (b_vol/100)*CRUDES["Basrah Medium"]["aromatics"]
+        res_mix = (k_vol/100)*CRUDES["Kirkuk"]["resins"] + (b_vol/100)*CRUDES["Basrah Medium"]["resins"]
         
-        # Dummy values for demonstration
-        sat_mix = 55.0 - (b_vol * 0.05)
-        asph_mix = 2.7 + (b_vol * 0.01)
-        arom_mix = 30.0 + (b_vol * 0.02)
-        res_mix = 12.3 + (b_vol * 0.02)
+        cii = (sat_mix + asp_mix) / (aro_mix + res_mix)
         
-        cii = (sat_mix + asph_mix) / (arom_mix + res_mix)
+        fig_cii = go.Figure(go.Indicator(
+            mode = "gauge+number", value = cii,
+            title = {'text': "CII Index"},
+            gauge = {'axis': {'range': [0, 1.5]},
+                     'bar': {'color': "black"},
+                     'steps': [
+                         {'range': [0, 0.7], 'color': "lightgreen"},
+                         {'range': [0.7, 0.9], 'color': "yellow"},
+                         {'range': [0.9, 1.5], 'color': "red"}]}
+        ))
+        st.plotly_chart(fig_cii, use_container_width=True)
         
-        if cii < 0.7:
-            st.success(f"CII = {cii:.2f} (Stable)")
-        elif cii < 0.9:
-            st.warning(f"CII = {cii:.2f} (Moderate Risk - Monitor Rag Layer)")
+        if cii > 0.9:
+            st.error("🚨 Unstable Blend! High risk of asphaltene flocculation and rag layer formation.")
+            if scenario == "Case 3: Asphaltene Dropout (Blending)":
+                st.warning("⚠️ Case 3 Active: Do not proceed with this blend. Add aromatic solvents or segregate tanks.")
+        elif cii > 0.7:
+            st.warning("⚠️ Moderate risk. Monitor for sludge.")
         else:
-            st.error(f"CII = {cii:.2f} (Unstable - Do Not Blend!)")
+            st.success("✅ Stable blend.")
 
 # ==========================================
-# TAB 4: PIPELINE & SPILLS
+# TAB 4: SPM MARINE LOADING
 # ==========================================
 with tab4:
-    st.header("Pipeline Pigging & Spill Response")
-    col_p1, col_p2 = st.columns(2)
+    st.header("Marine Loading & Static Electricity (SPM)")
     
-    with col_p1:
-        st.subheader("Pigging Frequency")
-        pipe_len = st.number_input("Pipeline Length (km)", 1.0, 500.0, 50.0)
-        pipe_id = st.number_input("Pipe ID (inches)", 6.0, 48.0, 16.0)
-        holdup = st.slider("Liquid Holdup Fraction", 0.01, 0.30, 0.10)
+    col_s1, col_s2 = st.columns(2)
+    with col_s1:
+        st.subheader("Static Relaxation")
+        cond = st.number_input("Product Conductivity (pS/m)", 1.0, 1000.0, 50.0)
         
-        # Volume
-        id_m = pipe_id * 0.0254
-        area = math.pi * (id_m/2)**2
-        volume_holdup = area * (pipe_len * 1000) * holdup
+        eps_0 = 8.854e-12
+        eps_r = 2.2
+        tau = (eps_r * eps_0) / (cond * 1e-12)
         
-        st.write(f"**Liquid Holdup Volume:** {volume_holdup:.1f} m³")
-        st.write(f"**Recommended Pigging:** Every {max(1, int(volume_holdup / 10))} days")
+        st.write(f"**Relaxation Time (τ):** {tau:.1f} s")
+        st.write(f"**Safe Wait Time (5τ):** {tau*5:.1f} s")
         
-    with col_p2:
-        st.subheader("Spill Evaporation")
-        spill_vol = st.number_input("Spill Volume (m³)", 1.0, 1000.0, 10.0)
-        spill_area = spill_vol / 0.001 # assuming 1mm thickness
+        if scenario == "Case 4: Static Discharge Risk (Switch Loading)":
+            st.error("⚠️ Case 4 Active: Switch loading from Gasoline to Crude. Static generation is highly probable. Ensure bonding is intact and wait 5τ before dipping.")
+            
+    with col_s2:
+        st.subheader("SPM Loading Rate")
+        line_size = st.number_input("Line Size (inches)", 8.0, 36.0, 24.0)
+        pump_rate = st.number_input("Pump Rate (m³/h)", 500.0, 5000.0, 2000.0)
         
-        st.write(f"**Estimated Spread Area:** {spill_area:,.0f} m²")
-        st.write(f"**Radius:** {math.sqrt(spill_area/math.pi):.1f} m")
+        # Velocity check
+        area = math.pi * ((line_size * 0.0254)/2)**2
+        velocity = (pump_rate / 3600) / area
+        
+        st.metric("Line Velocity (m/s)", f"{velocity:.2f} m/s")
+        
+        if velocity > 3.0:
+            st.warning("Velocity > 3 m/s. High risk of turbulence and static generation during initial loading.")
+        else:
+            st.success("Velocity within safe limits.")
