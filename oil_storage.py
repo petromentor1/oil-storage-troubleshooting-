@@ -55,7 +55,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-APP_VERSION = "5-day tank-farm upgrade 1.0"
+APP_VERSION = "5-day tank-farm upgrade 1.1 — coloured phases and 25 guided cases"
 TANK_IDS = [f"TK-{i:02d}" for i in range(1, 10)]
 CRUDE_NAMES = ["Kirkuk", "Basrah Medium", "Turkish crude"]
 NOMINAL_TANK_CAPACITY_M3 = 100000.0
@@ -338,6 +338,161 @@ def blend_properties(fractions: Sequence[float], assays: Dict[str, Any], temp_c:
         "sara": sara,
         "cii": cii,
         "active_crudes": active_names,
+    }
+
+
+def coloured_tank_phase_figure(
+    shell_height_m: float,
+    diameter_m: float,
+    free_water_m3: float,
+    rag_layer_m3: float,
+    oil_rich_m3: float,
+    droplet_d_m: Optional[np.ndarray] = None,
+    droplet_weights: Optional[np.ndarray] = None,
+    droplet_velocities_m_s: Optional[np.ndarray] = None,
+    elapsed_h: float = 0.0,
+    title: str = "Tank phase profile",
+) -> Tuple[go.Figure, Dict[str, float]]:
+    """Render separate bottom-water, rag/emulsion and oil-rich layers.
+
+    Layer elevations are calculated from entered volumes and a cylindrical
+    cross-section. This is a visual inventory representation, not a radar,
+    interface instrument, tank CFD solution or substitute for the tank table.
+    """
+    if shell_height_m <= 0 or diameter_m <= 0:
+        raise ValueError("Tank shell height and diameter must be positive.")
+    for value in (free_water_m3, rag_layer_m3, oil_rich_m3):
+        if value < 0:
+            raise ValueError("Tank phase volumes cannot be negative.")
+
+    radius = diameter_m / 2.0
+    area = math.pi * radius**2
+    h_water = free_water_m3 / area
+    h_rag = rag_layer_m3 / area
+    h_oil = oil_rich_m3 / area
+    z_water_top = h_water
+    z_rag_top = h_water + h_rag
+    z_liquid_top = z_rag_top + h_oil
+    plot_top = max(shell_height_m, z_liquid_top, 0.5) * 1.08
+
+    fig = go.Figure()
+    theta = np.linspace(0.0, 2.0 * np.pi, 80)
+
+    def add_phase(name: str, z0: float, z1: float, color: str, opacity: float):
+        if z1 <= z0 + 1e-9:
+            return
+        theta_grid, z_grid = np.meshgrid(theta, np.array([z0, z1]))
+        x_grid = radius * np.cos(theta_grid)
+        y_grid = radius * np.sin(theta_grid)
+        fig.add_trace(go.Surface(
+            x=x_grid, y=y_grid, z=z_grid,
+            surfacecolor=np.zeros_like(z_grid),
+            colorscale=[[0.0, color], [1.0, color]],
+            showscale=False, opacity=opacity, name=name,
+            hovertemplate=f"{name}<br>Elevation: %{{z:.2f}} m<extra></extra>",
+            showlegend=True,
+        ))
+        # Horizontal top surface makes the phase boundary visually explicit.
+        radial = np.linspace(0.0, radius, 18)
+        rr, tt = np.meshgrid(radial, theta)
+        xx, yy = rr * np.cos(tt), rr * np.sin(tt)
+        zz = np.full_like(xx, z1)
+        fig.add_trace(go.Surface(
+            x=xx, y=yy, z=zz,
+            surfacecolor=np.zeros_like(zz),
+            colorscale=[[0.0, color], [1.0, color]],
+            showscale=False, opacity=min(opacity + 0.08, 0.9),
+            name=f"{name} interface", showlegend=False,
+            hovertemplate=f"{name} interface<br>%{{z:.2f}} m<extra></extra>",
+        ))
+
+    # Bottom-to-top order: free water, rag/emulsion, oil-rich crude.
+    add_phase("Free water — bottom layer", 0.0, z_water_top, "#0877B9", 0.86)
+    add_phase("Rag / water-rich emulsion", z_water_top, z_rag_top, "#B66B35", 0.88)
+    add_phase("Oil-rich crude with dispersed water", z_rag_top, z_liquid_top, "#E3B84D", 0.48)
+
+    # Shell rings and vertical shell lines. The shell top remains at its entered height.
+    for z_level, label in ((0.0, "Tank bottom"), (shell_height_m, "Shell top / roof reference")):
+        fig.add_trace(go.Scatter3d(
+            x=radius * np.cos(theta), y=radius * np.sin(theta),
+            z=np.full_like(theta, z_level), mode="lines", name=label,
+            line=dict(color="#596B7A", width=5), showlegend=True,
+        ))
+    for angle in np.linspace(0, 2*np.pi, 12, endpoint=False):
+        fig.add_trace(go.Scatter3d(
+            x=[radius*np.cos(angle), radius*np.cos(angle)],
+            y=[radius*np.sin(angle), radius*np.sin(angle)],
+            z=[0, shell_height_m], mode="lines", showlegend=False,
+            line=dict(color="#8B9AA6", width=2),
+        ))
+
+    # Suspended droplet markers remain above the rag layer; they are not
+    # intended to represent the actual count or exact 3D spatial distribution.
+    if droplet_d_m is not None and droplet_weights is not None and len(droplet_d_m) > 0 and z_liquid_top > z_rag_top + 0.05:
+        rng = np.random.default_rng(2026)
+        w = np.asarray(droplet_weights, dtype=float)
+        w = np.maximum(w, 0.0)
+        if w.sum() > 0:
+            w = w / w.sum()
+            count = 180
+            idx = rng.choice(len(droplet_d_m), size=count, p=w)
+            ds = np.asarray(droplet_d_m)[idx]
+            r_points = radius * 0.82 * np.sqrt(rng.random(count))
+            a_points = 2.0 * np.pi * rng.random(count)
+            x_points = r_points * np.cos(a_points)
+            y_points = r_points * np.sin(a_points)
+            z0_points = rng.uniform(z_rag_top + 0.04, z_liquid_top, count)
+            if droplet_velocities_m_s is not None:
+                v = np.asarray(droplet_velocities_m_s)[idx]
+                z_points = np.maximum(z_rag_top + 0.03, z0_points - v * max(elapsed_h, 0.0) * 3600.0)
+            else:
+                z_points = z0_points
+            fig.add_trace(go.Scatter3d(
+                x=x_points, y=y_points, z=z_points, mode="markers",
+                name="Dispersed water droplets",
+                marker=dict(
+                    size=np.clip(ds * 1e6 / 35.0, 2.0, 8.0),
+                    color=ds * 1e6, colorscale="Blues", opacity=0.85,
+                    colorbar=dict(title="Droplet<br>diameter (µm)"),
+                ),
+            ))
+
+    # Phase labels just outside the cylinder.
+    label_x = radius * 1.18
+    label_z = [max(h_water * 0.5, 0.05), z_water_top + h_rag * 0.5, z_rag_top + h_oil * 0.55]
+    label_text = [
+        f"FREE WATER<br>{free_water_m3:,.0f} m³",
+        f"RAG / EMULSION<br>{rag_layer_m3:,.0f} m³",
+        f"OIL-RICH PHASE<br>{oil_rich_m3:,.0f} m³",
+    ]
+    for z_label, text_label, color in zip(label_z, label_text, ["#0877B9", "#A85B2D", "#9D781D"]):
+        if z_label <= z_liquid_top and z_label >= 0:
+            fig.add_trace(go.Scatter3d(
+                x=[label_x], y=[0], z=[z_label], mode="text", text=[text_label],
+                textfont=dict(color=color, size=11), showlegend=False,
+                hoverinfo="skip",
+            ))
+
+    overflow = z_liquid_top > shell_height_m + 1e-6
+    fig.update_layout(
+        title=title, height=560,
+        margin=dict(l=0, r=0, t=45, b=0),
+        legend=dict(orientation="h", yanchor="bottom", y=0.01, x=0.0),
+        scene=dict(
+            xaxis=dict(title="", visible=False, range=[-radius*1.45, radius*1.8]),
+            yaxis=dict(title="", visible=False, range=[-radius*1.15, radius*1.15]),
+            zaxis=dict(title="Elevation (m)", range=[0, plot_top]),
+            aspectmode="manual",
+            aspectratio=dict(x=1.0, y=1.0, z=max(0.35, min(1.8, plot_top / max(diameter_m, 1e-6)))),
+            camera=dict(eye=dict(x=1.65, y=1.6, z=1.0)),
+        ),
+    )
+    return fig, {
+        "free_water_height_m": h_water,
+        "rag_height_m": h_rag,
+        "oil_rich_height_m": h_oil,
+        "total_liquid_height_m": z_liquid_top,
+        "overflow": float(overflow),
     }
 
 
@@ -765,6 +920,38 @@ def record_cdu_withdrawal(tank: Dict[str, Any], volume_m3: float,
 SCENARIOS = {'1. Baseline: Optimal Kirkuk Settling': {'tab': 'Settling', 'context': 'A routine 500,000 bbl export tank operation in Ceyhan. Kirkuk crude arrives at 45°C. All systems nominal.', 'impact': 'Achieves 24-hour settling. Zero demurrage. Maximizes export margin.', 'ref': 'API MPMS Chapter 17.1', 'p': {'crude': 'Kirkuk', 'temp': 45, 'wc': 2.0, 'dem': 60, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, "2. The 'Rag Layer' Nightmare (Shell Martinez)": {'tab': 'Settling', 'context': 'Inspired by the 1998 Shell Martinez refinery upset. Heavy Basrah crude is stored at 25°C with an 18% water cut. The demulsifier injection pump fails.', 'impact': 'Massive stable emulsion layer blinds the radar gauges, leading to a 48-hour pump blockage and $2M in demurrage.', 'ref': 'SPE 36641 - Crude Oil Emulsion Stability', 'p': {'crude': 'Basrah Medium', 'temp': 25, 'wc': 18.0, 'dem': 10, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '3. Arctic Winter Viscosity Shock': {'tab': 'Settling', 'context': 'A sudden cold snap drops tank temperatures to 15°C. Basrah Medium viscosity skyrockets, bringing Stokes settling to a halt.', 'impact': 'Water droplets remain suspended. The desalter is flooded, leading to severe overhead corrosion in the CDU.', 'ref': 'GPSA Engineering Data Book, Section 7', 'p': {'crude': 'Basrah Medium', 'temp': 15, 'wc': 5.0, 'dem': 20, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '4. Desalter Over-Shearing (Valve Throttling)': {'tab': 'Settling', 'context': 'Operators throttle the inlet gate valve to control flow, creating immense shear forces that shatter water droplets into 20-micron mist.', 'impact': 'Physical settling becomes impossible. Chemical demulsifier usage triples, costing $50k/day.', 'ref': 'SPE 115658 - Droplet Breakup in Chokes', 'p': {'crude': 'Kirkuk', 'temp': 45, 'wc': 5.0, 'dem': 80, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '5. Thermal Expansion Overflow (API 2350)': {'tab': 'Custody', 'context': 'A tank is filled to 98% capacity at 15°C. The cargo is heated to 65°C for pumping. Thermal expansion pushes the liquid past the High-High alarm.', 'impact': 'Environmental spill and VOC release. Fines exceed $500,000 under MARPOL Annex I.', 'ref': 'API 2350 - Overfill Protection', 'p': {'crude': 'Kirkuk', 'temp': 65, 'wc': 2.0, 'dem': 50, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '6. Custody Transfer Dispute (ASTM Table 6A vs 6B)': {'tab': 'Custody', 'context': "Ship's Bill of Lading is 12,400m³. Shore tank shows 12,200m³. The ship used generalized tables (6A) instead of crude tables (6B).", 'impact': 'A 0.5% discrepancy on a VLCC cargo equates to $1.5 Million. Arbitration required.', 'ref': 'ASTM D1250 / API MPMS 11.1', 'p': {'crude': 'Kirkuk', 'temp': 55, 'wc': 2.0, 'dem': 50, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '7. High BS&W Carryover (Desalter Wash Water)': {'tab': 'Custody', 'context': 'Desalter wash water rate is cut to save energy. Free water (FW) in the export tank rises to 500m³.', 'impact': 'You are paying for water. Refinery gets fined for off-spec crude.', 'ref': 'API MPMS Chapter 10.4', 'p': {'crude': 'Basrah Medium', 'temp': 45, 'wc': 15.0, 'dem': 30, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '8. Asphaltene Dropout (Bahia Blanca Crisis)': {'tab': 'Blending', 'context': 'Operators blend 80% heavy Basrah Medium with 20% ultra-light condensate to increase API.', 'impact': 'The light condensate strips resins from asphaltenes. Millions of barrels turn into solid sludge (CII > 1.0).', 'ref': 'SPE 25189 - Asphaltene Flocculation', 'p': {'crude': 'Kirkuk', 'temp': 45, 'wc': 2.0, 'dem': 50, 'vel': 2.0, 'cond': 50, 'blend_k': 20}}, '9. Sour Crude Blending Limit (MARPOL)': {'tab': 'Blending', 'context': 'To meet contract volume, operators blend high-sulphur Basrah into low-sulphur Kirkuk.', 'impact': 'Sulphur exceeds 3.5%. The receiving refinery rejects the cargo, forcing a distressed sale at a $5M loss.', 'ref': 'ISO 8754 - Sulphur Content', 'p': {'crude': 'Kirkuk', 'temp': 45, 'wc': 2.0, 'dem': 50, 'vel': 2.0, 'cond': 50, 'blend_k': 40}}, '10. SPM Switch Loading (Static Discharge)': {'tab': 'SPM', 'context': 'Loading crude immediately after Gasoline. Line conductivity is 10 pS/m. The relaxation time is too long.', 'impact': 'A static spark ignites the vapor space, causing a catastrophic explosion (like the 2009 Jaigad SPM incident).', 'ref': 'API RP 2003 - Protection Against Ignitions', 'p': {'crude': 'Kirkuk', 'temp': 45, 'wc': 2.0, 'dem': 50, 'vel': 2.0, 'cond': 10, 'blend_k': 50}}, '11. SPM Line Velocity Overspeed': {'tab': 'SPM', 'context': 'To cut demurrage costs, operators pump at 3500 m³/h through a 24-inch line.', 'impact': 'Velocity > 3.5 m/s generates immense turbulence and static charge. Risk of hose rupture.', 'ref': 'OCIMF Guidelines for Ship/Shore Safety', 'p': {'crude': 'Kirkuk', 'temp': 45, 'wc': 2.0, 'dem': 50, 'vel': 3.5, 'cond': 50, 'blend_k': 50}}, '12. Demulsifier Overdose (Phase Flip)': {'tab': 'Settling', 'context': 'Chemical injection pump gets stuck on 100% output.', 'impact': 'The surfactant concentration flips the emulsion from Water-in-Oil to Oil-in-Water, creating a persistent chemical sludge.', 'ref': 'SPE 65035 - Demulsifier Overdosing', 'p': {'crude': 'Kirkuk', 'temp': 45, 'wc': 2.0, 'dem': 100, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '13. Desalter Wash Water Failure (Chloride Attack)': {'tab': 'Settling', 'context': 'Wash water rate drops to zero due to a pump failure. Salts remain in the crude.', 'impact': 'Hydrolysis of MgCl2 and CaCl2 creates HCl gas in the crude tower, causing rapid corrosion and a refinery shutdown.', 'ref': 'NACE SP0590 - Control of Corrosion', 'p': {'crude': 'Basrah Medium', 'temp': 45, 'wc': 8.0, 'dem': 40, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '14. Tank Overfill (Buncefield Incident)': {'tab': 'Custody', 'context': 'Gauge fails. Operator relies on a single level sensor. Tank fills to 100%.', 'impact': 'Vapor cloud explosion. Total loss of the terminal. (Inspired by the 2005 Buncefield disaster).', 'ref': 'HSE Buncefield Investigation Report', 'p': {'crude': 'Kirkuk', 'temp': 45, 'wc': 2.0, 'dem': 50, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '15. Vapor Recovery Unit (VRU) Failure': {'tab': 'SPM', 'context': 'Loading light crude at 60°C while the VRU is offline.', 'impact': 'Breathing losses spike by 300%. Toxic H2S and VOCs released. Environmental agency fines.', 'ref': 'API 2517 - Evaporative Loss', 'p': {'crude': 'Kirkuk', 'temp': 60, 'wc': 2.0, 'dem': 50, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '16. Slop Tank Contamination': {'tab': 'Blending', 'context': 'A valve lines up wrong. 1000 bbl of slop tank waste is pumped into a 500,000 bbl export tank.', 'impact': 'API drops, water cut spikes, and CII becomes unstable. The entire cargo is downgraded.', 'ref': 'API 2610 - Terminal Design', 'p': {'crude': 'Basrah Medium', 'temp': 45, 'wc': 10.0, 'dem': 50, 'vel': 2.0, 'cond': 50, 'blend_k': 20}}, '17. Wax Appearance (Cold Basrah)': {'tab': 'Settling', 'context': 'Tank temperature drops to 25°C. Wax crystals precipitate from the Basrah Medium.', 'impact': 'Wax acts as a solid emulsifier. The rag layer becomes rock-hard and cannot be broken chemically.', 'ref': 'SPE 164124 - Wax and Emulsion Interactions', 'p': {'crude': 'Basrah Medium', 'temp': 25, 'wc': 5.0, 'dem': 20, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '18. Chemical Carryover (Refinery Poisoning)': {'tab': 'Custody', 'context': "Over-dosed demulsifier carries over into the ship's cargo.", 'impact': 'The downstream refinery catalyst is poisoned. The refiner claims $3M in damages.', 'ref': 'SPE 115658 - Demulsifier Side Effects', 'p': {'crude': 'Kirkuk', 'temp': 45, 'wc': 2.0, 'dem': 100, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '19. High Shear via Pump Recirculation': {'tab': 'Settling', 'context': 'Operators run the main transfer pump to mix the tank, creating extreme shear.', 'impact': 'All 100-micron droplets are shattered into 20-micron mist. Settling time goes from 24 hours to 3 weeks.', 'ref': 'API 2610 - Tank Mixing Systems', 'p': {'crude': 'Kirkuk', 'temp': 45, 'wc': 5.0, 'dem': 30, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}, '20. The Perfect Optimization (Digital Twin)': {'tab': 'Settling', 'context': 'Basrah Medium at 60°C with optimal demulsifier and low inlet shear.', 'impact': 'Achieves settling in under 12 hours. Maximizes terminal throughput and eliminates demurrage.', 'ref': 'Industry Best Practice', 'p': {'crude': 'Basrah Medium', 'temp': 60, 'wc': 3.0, 'dem': 90, 'vel': 2.0, 'cond': 50, 'blend_k': 50}}}
 
 
+# Guided operating casebook: realistic training exercises, not claims that each
+# scenario is a documented historical incident. Values are case inputs; model
+# outputs are generated by the live application or stated in the user guide.
+GUIDED_CASES = [
+    {"id":"D1-01", "day":"Day 1 — Crude & emulsion physics", "title":"Fine-droplet Kirkuk emulsion", "story":"A Kirkuk stream reaches storage with a fine water-droplet population.", "inputs":["Crude: Kirkuk; temperature: 45°C; dispersed water cut: 5%.","Volume D10/D50/D90: 2/8/25 µm; settling height: 15 m; hindered exponent: 3.5.","Set target capture to 50% to examine the central part of the distribution."], "expected":["The model predicts approximately 1,307 h to 50% volume capture under its reduced-order assumptions.","The 90% target is not reached within the model's one-year search horizon for this input."], "lesson":"The fine tail dominates separation time. A single average diameter would hide the distribution effect."},
+    {"id":"D1-02", "day":"Day 1 — Crude & emulsion physics", "title":"Coarser Kirkuk droplets", "story":"A second sample has a substantially coarser measured distribution at the same bulk conditions.", "inputs":["Crude: Kirkuk; 45°C; water cut: 5%; height: 15 m.","Volume D10/D50/D90: 25/80/200 µm; hindered exponent: 3.5.","Set target capture to 50%."], "expected":["Predicted 50% capture is approximately 13.3 h.","Some upper size classes are outside strict Stokes conditions; read the Reynolds-number warning and use the drag treatment shown by the app."], "lesson":"A shift in the measured DSD can materially change settling performance. Confirm the DSD method and representativeness."},
+    {"id":"D1-03", "day":"Day 1 — Crude & emulsion physics", "title":"Basrah Medium winter temperature penalty", "story":"Compare the same Basrah Medium emulsion at a cold and a warmer tank temperature.", "inputs":["Basrah Medium; water cut: 10%; D10/D50/D90: 15/60/180 µm; height: 15 m.","Run once at 25°C and again at 45°C; use the entered assay viscosity interpolation.","Set target capture to 50%."], "expected":["At 25°C the estimated 50% capture time is approximately 200 h.","At 45°C the estimate falls to approximately 86.8 h, mainly because the entered viscosity is lower."], "lesson":"Separate viscosity-driven improvement from any measured change in droplet diameter. Heating is not automatically proof of coalescence."},
+    {"id":"D1-04", "day":"Day 1 — Crude & emulsion physics", "title":"Hindered settling at higher water cut", "story":"The same Kirkuk emulsion is tested at two dispersed-water concentrations.", "inputs":["Kirkuk at 45°C; D10/D50/D90: 10/60/200 µm; height: 15 m.","Compare water cuts of 5% and 20%; retain hindered exponent 3.5.","Set target capture to 50%."], "expected":["At 5% water cut, predicted 50% capture is approximately 23.3 h.","At 20% water cut, predicted 50% capture is approximately 42.5 h."], "lesson":"Higher dispersed-phase concentration reduces the modelled settling velocity. The exponent must be calibrated against the actual crude emulsion."},
+    {"id":"D1-05", "day":"Day 1 — Crude & emulsion physics", "title":"Measured post-treatment DSD comparison", "story":"A laboratory trial reports a coarser distribution after a treatment programme.", "inputs":["Kirkuk at 45°C; water cut: 5%; height: 15 m.","Pre-treatment D10/D50/D90: 5/20/60 µm.","Post-treatment measured D10/D50/D90: 15/60/180 µm; compare at 50% capture."], "expected":["The modelled 50% capture time changes from approximately 209 h to 23.2 h when the measured post-treatment DSD is entered."], "lesson":"The simulator compares measured before/after distributions; it does not infer that a particular chemical dosage caused the change."},
+    {"id":"D2-06", "day":"Day 2 — Tanks & facilities", "title":"High-level approach on a 100,000 m³ tank", "story":"A tank is approaching its approved working limit during receipt.", "inputs":["Tank nominal capacity: 100,000 m³; approved working capacity: 90,000 m³.","Enter gross inventory: 88,000 m³; high level: 85,000 m³; high-high: 89,000 m³.","Complete independent protection and receipt-supervision checks only when verified from site records."], "expected":["Remaining working ullage: 2,000 m³.","The entered high-level setpoint is exceeded; high-high is not yet exceeded. The page displays a high-level warning."], "lesson":"Nominal capacity is not the working limit. The simulator display is not an overfill alarm or a substitute for the independent protection system."},
+    {"id":"D2-07", "day":"Day 2 — Tanks & facilities", "title":"Separate free water from rag layer", "story":"A bottom survey identifies both a confirmed free-water layer and a separate rag band.", "inputs":["Use a training tank geometry: diameter 90 m and shell height 15 m.","Enter free water 350 m³, rag layer 90 m³, and oil-rich inventory 50,000 m³.","Set a valid measurement method and confirm the free-water assessment. Use a real tank strapping curve for site data."], "expected":["The coloured visual shows blue free water at the bottom, amber/brown rag above it and gold oil-rich crude above the rag.","The phase volumes remain separate in the tank inventory."], "lesson":"Do not count rag as pure free water or drain it using a free-water draw-off procedure."},
+    {"id":"D2-08", "day":"Day 2 — Tanks & facilities", "title":"Water draw-off duration versus settling time", "story":"A tank has finished settling and a confirmed free-water inventory is available for controlled draw-off.", "inputs":["Set tank role to Water draw-off.","Confirmed free water: 600 m³; rag layer: 250 m³; approved planning draw rate: 50 m³/h.","Confirm current free-water measurement, destination capacity, line-up and permit/authorisation."], "expected":["Ideal hydraulic duration is 600/50 = 12 h.","The 250 m³ rag volume is excluded from the draw quantity."], "lesson":"Settling duration and drainage duration are different quantities. The actual stopping point is governed by the approved interface procedure."},
+    {"id":"D2-09", "day":"Day 2 — Tanks & facilities", "title":"Receipt into a tank with a different crude heel", "story":"A Basrah Medium receipt is proposed into a tank containing a Kirkuk heel.", "inputs":["Opening inventory: 20,000 m³ Kirkuk; working capacity: 90,000 m³.","Record receipt: 15,000 m³; incoming recipe 100% Basrah Medium; incoming dispersed water cut 1%; receipt temperature 40°C.","First leave compatibility approval unchecked; then repeat with the documented approval and verified line-up."], "expected":["Without compatibility approval, the receipt transaction is rejected.","With approval and line-up, the tank records 20,000 m³ Kirkuk, 14,850 m³ Basrah Medium and 150 m³ dispersed water; total gross inventory becomes 35,000 m³."], "lesson":"The final tank blend includes the heel. A new receipt invalidates quality release and resets the settling clock."},
+    {"id":"D2-10", "day":"Day 2 — Tanks & facilities", "title":"External floating-roof inspection hold point", "story":"A tank is scheduled for receipt but the external floating-roof drain and seal inspection is incomplete.", "inputs":["Open Day 2 for the selected tank.","Review roof drain/hose/valve, seals, legs/travel, roof position, ponding and shell/nozzle items.","Leave one inspection item incomplete and save the roof inspection record."], "expected":["The saved inspection record shows an incomplete checklist count.","The record does not certify tank integrity or replace the formal inspection programme."], "lesson":"Roof condition, product level and internal water-interface measurement are separate inspection and measurement tasks."},
+    {"id":"D3-11", "day":"Day 3 — Blending & custody", "title":"50/50 Kirkuk and Basrah Medium blend", "story":"A terminal evaluates an equal-volume blend at 40°C.", "inputs":["Kirkuk 50%; Basrah Medium 50%; Turkish crude 0%; blend temperature 40°C."], "expected":["Calculated blend API is approximately 31.14°.","Refutas screening viscosity is approximately 7.64 cSt at 40°C.","Sulphur is approximately 2.90 wt%; CII is approximately 1.274 using the entered legacy assays."], "lesson":"API is blended through specific gravity, not direct arithmetic averaging. CII is only a screening indicator; carry out compatibility testing."},
+    {"id":"D3-12", "day":"Day 3 — Blending & custody", "title":"Kirkuk-rich blend and screening CII", "story":"A proposed 80/20 Kirkuk/Basrah Medium blend is evaluated for feed planning.", "inputs":["Kirkuk 80%; Basrah Medium 20%; Turkish crude 0%; temperature 40°C."], "expected":["Calculated blend API approximately 32.96°.","Refutas screening viscosity approximately 5.90 cSt; sulphur approximately 2.51 wt%; CII approximately 1.327 using current entered assay values."], "lesson":"A lower blend sulphur does not prove compatibility. CII thresholds are not a universal pass/fail certificate."},
+    {"id":"D3-13", "day":"Day 3 — Blending & custody", "title":"Heavy Turkish crude assay gap", "story":"A blend contains 15° API Turkish crude, but only its API value is known.", "inputs":["Kirkuk 20%; Basrah Medium 30%; Turkish crude 50%; temperature 40°C.","Leave Turkish viscosity, sulphur and SARA fields blank in the assay editor."], "expected":["Blend API can still be estimated at approximately 22.38° from the supplied API gravities.","Blend viscosity, sulphur and CII are unavailable because the Turkish assay is incomplete."], "lesson":"API gravity alone cannot establish viscosity, blend compatibility or settling performance. Enter a laboratory assay or measured blend viscosity."},
+    {"id":"D3-14", "day":"Day 3 — Blending & custody", "title":"Custody-transfer water and correction reconciliation", "story":"A shore tank measurement is reconciled against a ship quantity.", "inputs":["TOV 12,400 m³; free water 150 m³; approved VCF 0.995; remaining BS&W 0.5%; sediment 0%."], "expected":["GOV = 12,250 m³; GSV = 12,188.75 m³; NSV = approximately 12,127.81 m³."], "lesson":"The VCF must come from the applicable approved standard/calculation system. This screen performs the arithmetic after VCF entry; it does not generate official petroleum tables."},
+    {"id":"D3-15", "day":"Day 3 — Blending & custody", "title":"Invalid three-component recipe", "story":"An operator enters a blend recipe that totals more than 100%.", "inputs":["Enter Kirkuk 40%; Basrah Medium 40%; Turkish crude 30%."], "expected":["The blend percentages total 110%; the interface raises a validation error and does not calculate a blend."], "lesson":"A component balance must close before any blend property or inventory result is accepted."},
+    {"id":"D4-16", "day":"Day 4 — Transfer & marine", "title":"High-flow transfer through a 600 mm line", "story":"A transfer rate is increased to reduce turnaround time.", "inputs":["Flow 3,500 m³/h; internal diameter 600 mm; density 900 kg/m³; dynamic viscosity 20 mPa·s.","Enter a site-approved velocity limit of 3.0 m/s for this training case."], "expected":["Mean velocity approximately 3.439 m/s; Reynolds number approximately 92,840.","The screen warns because velocity exceeds the entered 3.0 m/s site limit."], "lesson":"Use the actual design-basis limit. The simulator does not impose a universal velocity limit."},
+    {"id":"D4-17", "day":"Day 4 — Transfer & marine", "title":"Transfer hydraulics before and after a flow change", "story":"The shift team wants to compare two flow rates using the same line.", "inputs":["Line ID 600 mm; density 900 kg/m³; viscosity 20 mPa·s.","Run once at 1,500 m³/h and again at 3,000 m³/h."], "expected":["The higher flow produces twice the mean velocity and approximately twice the Reynolds number for the same fluid and line.","The current calculator reports mean velocity and Reynolds number; it does not calculate valve-local shear or droplet breakage."], "lesson":"Measure DSD across the suspected equipment if droplet breakage is being investigated."},
+    {"id":"D4-18", "day":"Day 4 — Transfer & marine", "title":"Low-conductivity liquid relaxation calculation", "story":"An operator evaluates the dielectric relaxation time of a low-conductivity hydrocarbon.", "inputs":["Conductivity 10 pS/m; relative permittivity 2.2."], "expected":["Calculated electrical relaxation time is approximately 1.95 s."], "lesson":"This is a material-property calculation only. It is not a safe waiting time for dipping, sampling or switching; follow the site-adopted static-electricity procedure."},
+    {"id":"D4-19", "day":"Day 4 — Transfer & marine", "title":"Unknown Turkish crude viscosity in transfer planning", "story":"A 15° API Turkish crude is to be transferred, but its viscosity assay is incomplete.", "inputs":["Use Day 4 line hydraulics with flow 1,000 m³/h, line ID 600 mm, density 950 kg/m³ and measured dynamic viscosity 100 mPa·s.","Compare with a second run at 20 mPa·s."], "expected":["Mean velocity remains approximately 0.983 m/s for both runs because flow and diameter are unchanged.","Reynolds number changes with viscosity; approximately 5,600 at 100 mPa·s versus 28,000 at 20 mPa·s."], "lesson":"Hydraulics needs measured density and viscosity. API gravity alone is insufficient."},
+    {"id":"D4-20", "day":"Day 4 — Transfer & marine", "title":"Ship/shore checklist with one outstanding item", "story":"A loading operation has been prepared but the emergency shutdown confirmation is still outstanding.", "inputs":["Complete seven of the eight Ship/Shore readiness checklist items; leave emergency shutdown arrangements unconfirmed."], "expected":["The interface reports 7 of 8 items complete and retains a warning."], "lesson":"A checklist is a readiness record. It does not prove the functional integrity of ESD, mooring or pollution-prevention systems."},
+    {"id":"D5-21", "day":"Day 5 — Nine-tank farm", "title":"Receipt into a Kirkuk heel from Basrah Medium", "story":"TK-01 contains a Kirkuk heel and receives a Basrah Medium parcel.", "inputs":["Set TK-01 working capacity 90,000 m³; opening inventory 20,000 m³ Kirkuk, no water or rag.","Record a 15,000 m³ receipt at 1% incoming dispersed water, 40°C, 100% Basrah Medium.","Record compatibility approval and verified line-up."], "expected":["Final gross inventory: 35,000 m³; crude components: 20,000 m³ Kirkuk and 14,850 m³ Basrah Medium; dispersed water: 150 m³.","Receipt resets settling history and invalidates prior quality release."], "lesson":"The received recipe is not the final tank recipe; the heel must be included in the material balance."},
+    {"id":"D5-22", "day":"Day 5 — Nine-tank farm", "title":"Mixed tank containing 15° API Turkish crude", "story":"TK-05 contains a mixture of Kirkuk, Basrah Medium and Turkish crude.", "inputs":["Opening inventory 40,000 m³: 20% Kirkuk, 30% Basrah Medium, 50% Turkish crude; temperature 40°C.","Enter Turkish API 15°, but leave viscosity and SARA blank; enter a planning DSD."], "expected":["Blend API is approximately 22.38°.","Settling prediction is unavailable until measured blend viscosity or complete active-crude viscosity assay data are entered; CII is unavailable without SARA."], "lesson":"Do not assign a generic settling time to every tank. Heavy-crude assay gaps must be resolved."},
+    {"id":"D5-23", "day":"Day 5 — Nine-tank farm", "title":"Confirmed bottom-water draw-off", "story":"TK-06 has a confirmed free-water inventory and a separate rag layer.", "inputs":["Set TK-06 role to Water draw-off; free water 500 m³; rag 200 m³; approved draw rate 250 m³/h.","Confirm water measurement, destination capacity, drain line-up and required authorisation. Record an actual completed draw of 450 m³."], "expected":["Ideal duration for 450 m³ at 250 m³/h is 1.8 h; residual free water is 50 m³.","The 200 m³ rag layer is unchanged and excluded from draw-off."], "lesson":"Only measured free water is entered as the actual draw. Re-measure after drainage and repeat quality checks."},
+    {"id":"D5-24", "day":"Day 5 — Nine-tank farm", "title":"Quality release and subsequent CDU withdrawal", "story":"A tank passes its entered laboratory release limits and is assigned to CDU charging.", "inputs":["Enter current bottom-water confirmation and compatibility approval.","Laboratory BS&W 0.35%, site limit 0.50%; salt 12 mg/L, site limit 20 mg/L.","Record quality release, then record a 5,000 m³ CDU withdrawal with verified line-up."], "expected":["The tank becomes CDU-ready after the entered checks pass.","After withdrawal, the existing code invalidates the prior quality release and requires reassessment of the residual inventory."], "lesson":"Predicted settling time never grants release; post-withdrawal residual inventory must be re-sampled as required."},
+    {"id":"D5-25", "day":"Day 5 — Nine-tank farm", "title":"72-hour CDU inventory coverage", "story":"The shift team evaluates whether quality-released tanks can cover the next 72 hours of CDU demand.", "inputs":["Set planning horizon 72 h and CDU demand 900 m³/h.","Configure three quality-released tanks with 25,000 m³ oil-rich volume each; leave a fourth 20,000 m³ tank on quality hold."], "expected":["72-hour CDU requirement is 64,800 m³.","Quality-released inventory is 75,000 m³, giving a nominal buffer of 10,200 m³; the 20,000 m³ hold tank is excluded."], "lesson":"The farm board distinguishes total inventory from quality-released CDU-available inventory. The recommendation board is rule-based, not a mixed-integer optimiser."},
+]
+
+
 # -----------------------------------------------------------------------------
 # SESSION INITIALISATION AND ASSAY EDITOR
 # -----------------------------------------------------------------------------
@@ -829,7 +1016,22 @@ with st.sidebar:
     st.markdown(f"**Context**\n\n{scenario['context']}")
     st.markdown(f"**Potential impact**\n\n{scenario['impact']}")
     st.caption(f"Reference stated in original scenario: {scenario['ref']}")
-    st.warning("Scenario narratives and citations are training inputs carried forward from the previous application. Verify source attribution before using them as factual incident histories.")
+    st.warning("The original 20 incident-style narratives are retained as legacy training material. Their historical attributions and numerical impacts should be independently verified before being presented as documented incidents.")
+    with st.expander("Guided five-day casebook — 25 practical exercises", expanded=False):
+        case_labels = [f"{c['id']} · {c['title']}" for c in GUIDED_CASES]
+        selected_case_label = st.selectbox("Select guided exercise", case_labels, key="guided_case_selector")
+        selected_case = GUIDED_CASES[case_labels.index(selected_case_label)]
+        st.caption(selected_case["day"])
+        st.write(selected_case["story"])
+        st.markdown("**Inputs to enter**")
+        for item in selected_case["inputs"]:
+            st.markdown(f"- {item}")
+        st.markdown("**Expected model response**")
+        for item in selected_case["expected"]:
+            st.markdown(f"- {item}")
+        st.markdown("**Engineering lesson**")
+        st.info(selected_case["lesson"])
+        st.caption("Training exercise: enter the values in the indicated day/module. Expected outputs describe this simulator's reduced-order calculations, not guaranteed plant performance.")
     st.divider()
     with st.expander("Crude assay database", expanded=False):
         render_assay_editor()
@@ -930,31 +1132,37 @@ with day1:
         fig_curve.update_layout(height=330, margin=dict(l=15, r=15, t=30, b=20))
         st.plotly_chart(fig_curve, use_container_width=True)
 
-        st.subheader("Interactive 3D tank settling illustration")
-        sim_hours = st.slider("Illustrative time-lapse (hours)", min_value=0.0, max_value=72.0, value=0.0, step=1.0, key="d1_3d_time")
-        rng = np.random.default_rng(42)
-        particle_count = 220
-        sampled_idx = rng.choice(len(d_m), size=particle_count, p=volume_weights)
-        particle_d = d_m[sampled_idx]
-        particle_v, _ = terminal_velocity_spherical_drag(particle_d, rho_o, RHO_WATER_REFERENCE, mu_pa_s)
-        radius = 8.0 * np.sqrt(rng.random(particle_count))
-        theta = 2.0 * np.pi * rng.random(particle_count)
-        px = radius * np.cos(theta)
-        py = radius * np.sin(theta)
-        pz0 = rng.uniform(min(0.8, height_m * 0.1), height_m, particle_count)
-        phi = min(max(wc_pct / 100.0, 0.0), 0.95)
-        hfactor = max(1.0 - phi, 0.01) ** hindered_n
-        pz = np.maximum(0.25, pz0 - particle_v * hfactor * sim_hours * 3600.0)
-        fig3 = go.Figure()
-        ang = np.linspace(0, 2*np.pi, 80)
-        fig3.add_trace(go.Scatter3d(x=8*np.cos(ang), y=8*np.sin(ang), z=np.zeros_like(ang), mode="lines", name="Tank bottom", line=dict(color="#74899b", width=4)))
-        fig3.add_trace(go.Scatter3d(x=8*np.cos(ang), y=8*np.sin(ang), z=np.full_like(ang, height_m), mode="lines", name="Tank top", line=dict(color="#74899b", width=4)))
-        for angle in np.linspace(0, 2*np.pi, 8, endpoint=False):
-            fig3.add_trace(go.Scatter3d(x=[8*np.cos(angle), 8*np.cos(angle)], y=[8*np.sin(angle), 8*np.sin(angle)], z=[0, height_m], mode="lines", showlegend=False, line=dict(color="#9aa8b4", width=2)))
-        fig3.add_trace(go.Scatter3d(x=px, y=py, z=pz, mode="markers", name="Water droplets", marker=dict(size=np.clip(particle_d*1e6/35, 2, 9), color=particle_d*1e6, colorscale="Blues", opacity=0.8, colorbar=dict(title="Diameter µm"))))
-        fig3.update_layout(height=520, scene=dict(xaxis_title="X (m)", yaxis_title="Y (m)", zaxis_title="Height (m)", zaxis=dict(range=[0, height_m])), margin=dict(l=0,r=0,t=20,b=0))
-        st.plotly_chart(fig3, use_container_width=True)
-        st.caption("Illustrative particle kinematics using sampled droplet sizes and the selected time. It does not depict the actual tank geometry, free-water inventory, inlet circulation or rag-layer physics.")
+        st.subheader("Interactive 3D tank: coloured oil, rag and free-water layers")
+        sim_col1, sim_col2, sim_col3, sim_col4 = st.columns(4)
+        with sim_col1:
+            sim_hours = st.slider("Illustrative time-lapse (hours)", min_value=0.0, max_value=72.0, value=0.0, step=1.0, key="d1_3d_time")
+        with sim_col2:
+            visual_fill_pct = st.slider("Illustrative liquid fill (%)", 30.0, 98.0, 85.0, 1.0, key="d1_viz_fill")
+        with sim_col3:
+            visual_fw_pct = st.slider("Bottom free-water layer (% of liquid height)", 0.0, 30.0, 5.0, 1.0, key="d1_viz_fw")
+        with sim_col4:
+            visual_rag_pct = st.slider("Rag/emulsion layer (% of liquid height)", 0.0, 30.0, 8.0, 1.0, key="d1_viz_rag")
+        if visual_fw_pct + visual_rag_pct >= visual_fill_pct:
+            st.error("Free-water and rag-layer percentages must leave a positive oil-rich layer.")
+        else:
+            visual_diameter_m = 90.0  # schematic diameter only; replace with tank geometry for site visualisation
+            visual_fill_h = height_m * visual_fill_pct / 100.0
+            visual_fw_h = visual_fill_h * visual_fw_pct / 100.0
+            visual_rag_h = visual_fill_h * visual_rag_pct / 100.0
+            visual_area = math.pi * (visual_diameter_m / 2.0) ** 2
+            visual_fw_m3 = visual_fw_h * visual_area
+            visual_rag_m3 = visual_rag_h * visual_area
+            visual_oil_m3 = max(visual_fill_h - visual_fw_h - visual_rag_h, 0.0) * visual_area
+            particle_v, _ = terminal_velocity_spherical_drag(d_m, rho_o, RHO_WATER_REFERENCE, mu_pa_s)
+            phi_visual = min(max(wc_pct / 100.0, 0.0), 0.95)
+            particle_v = particle_v * max(1.0 - phi_visual, 0.01) ** hindered_n
+            fig3, layer_heights = coloured_tank_phase_figure(
+                height_m, visual_diameter_m, visual_fw_m3, visual_rag_m3,
+                visual_oil_m3, d_m, volume_weights, particle_v, sim_hours,
+                title="Illustrative tank phase profile — not an instrument reading"
+            )
+            st.plotly_chart(fig3, use_container_width=True)
+            st.caption("Blue = settled free water; amber/brown = rag or water-rich emulsion; gold = oil-rich crude containing suspended water droplets. The layer percentages and 90 m diameter are illustrative inputs for this teaching view, not measured tank data.")
 
         if float(np.max(re_values)) > 0.1:
             st.warning("Some classes exceed the strict Stokes regime. The calculation uses an equivalent-sphere drag approximation; validate deformable-droplet behaviour experimentally.")
@@ -1446,6 +1654,28 @@ with day5:
     a2.metric("Oil-rich volume", f"{tank_oil_rich_volume(t):,.1f} m³")
     a3.metric("Free water", f"{t['free_water_m3']:,.1f} m³")
     a4.metric("Rag layer", f"{t['rag_layer_m3']:,.1f} m³")
+
+    st.subheader("Selected tank — coloured phase inventory")
+    if t.get("tank_height_m") and t.get("tank_diameter_m"):
+        tank_prediction_for_viz = predictions.get(chosen_tank, {})
+        fig_tank_layers, layer_info = coloured_tank_phase_figure(
+            float(t["tank_height_m"]), float(t["tank_diameter_m"]),
+            float(t["free_water_m3"]), float(t["rag_layer_m3"]),
+            float(tank_oil_rich_volume(t)),
+            tank_prediction_for_viz.get("d_m"),
+            tank_prediction_for_viz.get("weights"),
+            tank_prediction_for_viz.get("vh"),
+            float(tank_prediction_for_viz.get("elapsed_h") or 0.0),
+            title=f"{chosen_tank} — inventory-based phase representation"
+        )
+        st.plotly_chart(fig_tank_layers, use_container_width=True)
+        if layer_info["overflow"]:
+            st.error("Entered phase volumes exceed the configured cylindrical shell height. Check tank dimensions and inventory reconciliation.")
+        if not t.get("free_water_confirmed"):
+            st.warning("The blue layer reflects the entered free-water volume, but its measurement is not currently confirmed.")
+        st.caption("Layer heights are calculated from entered phase volumes and the entered cylindrical geometry. The visual does not locate the true interface; use the approved tank measurement method and strapping table.")
+    else:
+        st.info("Enter and save the selected tank's height and diameter under Day 2 to display its inventory-based coloured layers.")
 
     role_col1, role_col2 = st.columns([2, 1])
     with role_col1:
